@@ -75,14 +75,11 @@ async function leaders() {
     rows.slice(0,10).forEach((r,i)=>{const row=node('div','leader-row');row.append(node('span','',String(i+1).padStart(2,'0')),node('strong','',r.name),node('b','',r.points+' pts'));el.append(row);});
   }catch(e){$('#leaderboard').textContent=e.message;}
 }
-let cardRequest=0;
-async function loadCard() {
-  const request=++cardRequest;
-  try {
-    let card;
-    try {card=await matchApi('scorecard');localStorage.setItem('krikbuzz-card',JSON.stringify(card));}
-    catch(e) {card=JSON.parse(localStorage.getItem('krikbuzz-card')||'null');if(!card)throw e;}
-    if(request!==cardRequest)return;
+let cardRequest=0, renderedCardSeq=-1;
+function renderCard(card) {
+    if(!card||Number(card.seq??0)<renderedCardSeq)return;
+    renderedCardSeq=Number(card.seq??0);
+    localStorage.setItem('krikbuzz-card',JSON.stringify(card));
     const el=$('#scorecard-table');el.replaceChildren();
     if(!card.batters.length){el.append(node('p','empty','No batters recorded yet.'));return;}
     const table=node('table','batting-table'), head=node('thead'), hr=node('tr');
@@ -100,21 +97,32 @@ async function loadCard() {
         for(const value of [b.overs,b.runs,b.wickets,b.economy??'—'])row.append(node('td','',value));bd.append(row);}
       bt.append(bd);el.append(title,bt);
     }
-  }catch(e){if(request===cardRequest)$('#scorecard-table').textContent=e.message;}
+}
+async function loadCard() {
+  const request=++cardRequest;
+  try {
+    const card=await matchApi('scorecard');
+    if(request===cardRequest)renderCard(card);
+  }catch(e){
+    if(request!==cardRequest)return;
+    const cached=JSON.parse(localStorage.getItem('krikbuzz-card')||'null');
+    if(cached)renderCard(cached);else $('#scorecard-table').textContent=e.message;
+  }
 }
 function connection(label,offline=false) {const c=$('#connection');c.classList.toggle('offline',offline);c.replaceChildren(node('i'),document.createTextNode(' '+label));}
 function connect() {
   const proto=location.protocol==='https:'?'wss:':'ws:';
   socket=new WebSocket(proto+'//'+location.host+'/ws?matchId=demo&since='+last);
-  socket.onopen=()=>{retry=1000;connection('Connected');void loadChat();void loadPredictions();};
+  let heartbeat;
+  socket.onopen=()=>{retry=1000;connection('Connected');void loadChat();void loadPredictions();clearInterval(heartbeat);heartbeat=setInterval(()=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:'heartbeat'}));},30000);};
   socket.onmessage=event=>{
     const m=JSON.parse(event.data);
-    if(m.type==='ball') {addBall(m);if(m.score) score=m.score;renderScore();if(m.score){void loadCard();if(m.score.legalBalls%6===0) void leaders();}}
-    if(m.type==='snapshot') {score=m.score;renderScore();}
+    if(m.type==='ball') {addBall(m);if(m.score) score=m.score;renderScore();if(m.scorecard)renderCard(m.scorecard);if(m.score&&m.score.legalBalls%6===0) void leaders();}
+    if(m.type==='snapshot') {score=m.score;renderScore();if(m.scorecard)renderCard(m.scorecard);}
     if(m.type==='commentary') {const b=balls.find(b=>b.seq===m.seq);if(b){b.commentary=m.commentary;renderFeed();}}
     if(m.type==='chat'&&!messages.some(x=>x.id===m.message.id)) {messages.push(m.message);messages=messages.slice(-50);renderChat(messages);}
   };
-  socket.onclose=()=>{connection('Reconnecting',true);setTimeout(connect,retry);retry=Math.min(15000,retry*2);};
+  socket.onclose=()=>{clearInterval(heartbeat);connection('Reconnecting',true);setTimeout(connect,retry);retry=Math.min(15000,retry*2);};
   socket.onerror=()=>socket.close();
 }
 async function init() {

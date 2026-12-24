@@ -59,17 +59,25 @@ test('API, scoring, moderation and 50-client ordered replay', {timeout:30000}, a
     assert.equal((await request('matches/demo/chat',{text:'you are a fucking idiot'},token)).status,422);
     for(let i=0;i<5;i++) assert.equal((await request('matches/demo/chat',{text:'Great over '+i},token)).status,201);
     assert.equal((await request('matches/demo/chat',{text:'One more'},token)).status,429);
-    const received=Array.from({length:50},()=>[]);
+    const received=Array.from({length:50},()=>[]),cards=[],liveCards=[];
     await Promise.all(received.map(async(list)=>{
       const ws=new WebSocket('ws://127.0.0.1:'+port+'/ws?matchId=demo&since=5');sockets.push(ws);
-      const ready=new Promise((accept,reject)=>{ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.type==='ball')list.push(m.seq);if(m.type==='snapshot')accept();});ws.addEventListener('error',reject);});
+      const ready=new Promise((accept,reject)=>{ws.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.type==='ball'){list.push(m.seq);liveCards.push(m.scorecard);}if(m.type==='snapshot'){cards.push(m.scorecard);accept();}});ws.addEventListener('error',reject);});
       await ready;
     }));
     received.forEach(list=>assert.deepEqual(list,[6,7,8]));
-    await request('matches/demo/simulate',{},admin);
+    assert.equal(cards.length,50);assert.ok(cards.every(c=>c.seq===8));
+    const heartbeat=new Promise(accept=>sockets[0].addEventListener('message',function handler(e){const m=JSON.parse(e.data);if(m.type==='heartbeat'){sockets[0].removeEventListener('message',handler);accept();}}));
+    sockets[0].send(JSON.stringify({type:'heartbeat'}));await heartbeat;
+    const liveBall=await request('matches/demo/simulate',{},admin);
+    assert.ok(liveBall.body.ball.bowler);
+    // The realtime frame is the canonical place to deliver the updated scorecard.
+    const scorecard=(await request('matches/demo/scorecard')).body;
+    assert.equal(scorecard.seq,9);
     const deadline=Date.now()+1000;
     while(received.some(l=>l.at(-1)!==9)&&Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
     received.forEach(list=>assert.deepEqual(list,[6,7,8,9]));
+    assert.equal(liveCards.filter(c=>c?.seq===9).length,50);
   } finally {
     for(const ws of sockets) ws.close();
     child.kill(); if(child.exitCode===null) await once(child,'exit');

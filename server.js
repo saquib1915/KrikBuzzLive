@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { buckets, predictionPoints, predictionTarget } from './rules.js';
 import { matchContext, fixtureAt, chaseRate } from './match-data.js';
 import { realMatches, realScorecard, refreshMs, providerEnabled } from './cricket-provider.js';
+import { validCommentary } from './commentary.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dataDir = process.env.DATA_DIR || resolve(root, 'data');
@@ -28,6 +29,11 @@ const ballColumns=new Set(all('PRAGMA table_info(balls)').map(c=>c.name));
 for(const column of ['bowler','non_striker']) {
   if(!ballColumns.has(column)) db.exec('ALTER TABLE balls ADD COLUMN '+column+' TEXT');
 }
+db.exec(`CREATE INDEX IF NOT EXISTS balls_innings_striker ON balls(match_id,innings,striker);
+CREATE INDEX IF NOT EXISTS balls_innings_bowler ON balls(match_id,innings,bowler);
+CREATE INDEX IF NOT EXISTS balls_innings_over ON balls(match_id,innings,over_num);
+CREATE INDEX IF NOT EXISTS balls_innings_seq ON balls(match_id,innings,seq);
+CREATE INDEX IF NOT EXISTS predictions_over ON predictions(match_id,innings,over_num);`);
 const digest = s => createHash('sha256').update(s).digest('hex');
 function passwordHash(p) { const salt=randomBytes(16).toString('hex'); return salt+':'+scryptSync(p,salt,64).toString('hex'); }
 function passwordOK(p, stored) { const [salt,key]=stored.split(':'); return timingSafeEqual(scryptSync(p,salt,64),Buffer.from(key,'hex')); }
@@ -91,10 +97,8 @@ async function llm(system,input) {
 function narrate(id,b) {
   // The live path has already committed and broadcast the delivery.
   if(!llmUrl) return;
-  const options=[fallback(b), b.wicket?`Wicket! ${b.striker} is dismissed.`:b.extra?'Wide called.':b.runs===0?`No run from ${b.striker}.`:`${b.runs} run${b.runs===1?'':'s'} for ${b.striker}.`];
-  void llm('Choose the best commentary line from options for this delivery. Return only the option index, 0 or 1.',{delivery:b,options}).then(choice=>{
-    const line=choice==='0'?options[0]:choice==='1'?options[1]:null;
-    if(!line) return;
+  void llm('Write one short, lively cricket commentary sentence using only the supplied delivery facts. Never invent a player, score, extra, wicket, or result. If the line contains a number it must be present in the delivery data. Return only the sentence.',b).then(line=>{
+    if(!validCommentary(line,b)) return;
     run('UPDATE balls SET commentary=? WHERE match_id=? AND seq=?',line,id,b.seq);
     broadcast(id,{type:'commentary',seq:b.seq,commentary:line});
   }).catch(()=>{});
@@ -142,7 +146,7 @@ function simulate(id='demo') {
     run('UPDATE matches SET state=? WHERE id=?',JSON.stringify(s),id); run('COMMIT');
   } catch(e) { run('ROLLBACK'); throw e; }
   const ball={...b,commentary};
-  broadcast(id,{type:'ball',...ball,score:snapshot(id,s)});
+    broadcast(id,{type:'ball',...ball,score:snapshot(id,s),scorecard:scorecard(id,s.innings)});
   narrate(id,b);
   return ball;
 }
@@ -158,7 +162,8 @@ function scorecard(id,innings) {
   const rows=all('SELECT striker name,SUM(runs) runs,SUM(legal) balls,SUM(wicket) dismissed,SUM(CASE WHEN runs=4 THEN 1 ELSE 0 END) fours,SUM(CASE WHEN runs=6 THEN 1 ELSE 0 END) sixes,MIN(seq) first FROM balls WHERE match_id=? AND innings=? GROUP BY striker ORDER BY first',id,innings);
   const extras=get('SELECT COALESCE(SUM(extra),0) n FROM balls WHERE match_id=? AND innings=?',id,innings).n;
   const bowlers=all('SELECT bowler name,SUM(legal) balls,SUM(runs+extra) runs,SUM(wicket) wickets FROM balls WHERE match_id=? AND innings=? AND bowler IS NOT NULL GROUP BY bowler ORDER BY MIN(seq)',id,innings).map(b=>({...b,overs:Math.floor(b.balls/6)+'.'+b.balls%6,economy:b.balls?Number((b.runs*6/b.balls).toFixed(2)):null}));
-  return {innings,batters:rows.map(({first,...r})=>r),bowlers,extras};
+  const seq=get('SELECT COALESCE(MAX(seq),0) n FROM balls WHERE match_id=? AND innings=?',id,innings).n;
+  return {innings,seq,batters:rows.map(({first,...r})=>r),bowlers,extras};
 }
 function answer(id,q) {
   const s=state(id), lower=q.toLowerCase();
@@ -288,7 +293,8 @@ server.on('upgrade',(req,socket,head)=>{
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
   // No await between replay and subscription. The event loop preserves their order.
   for(const b of all('SELECT * FROM balls WHERE match_id=? AND seq>? ORDER BY seq',id,since)) socket.write(frame(JSON.stringify({type:'ball',...publicBall(b)})));
-  socket.write(frame(JSON.stringify({type:'snapshot',score:snapshot(id,state(id))})));
+  const current=state(id);
+  socket.write(frame(JSON.stringify({type:'snapshot',score:snapshot(id,current),scorecard:scorecard(id,current.innings)})));
   if(!subscribers.has(id)) subscribers.set(id,new Set());
   subscribers.get(id).add(socket);
   const clean=()=>subscribers.get(id)?.delete(socket);
@@ -306,6 +312,12 @@ server.on('upgrade',(req,socket,head)=>{
       pending=pending.subarray(6+len);
       if(opcode===8) {socket.end(frame(payload,8));return;}
       if(opcode===9) socket.write(frame(payload,10));
+      if(opcode===1) {
+        try {
+          const msg=JSON.parse(payload.toString());
+          if(msg.type==='heartbeat')socket.write(frame(JSON.stringify({type:'heartbeat'})));
+        } catch {}
+      }
     }
   }
   socket.on('data',consume); if(pending.length) consume(Buffer.alloc(0));
