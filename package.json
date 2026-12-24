@@ -1,0 +1,8 @@
+{
+  "name": "krikbuzz-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.13 <27"},
+  "scripts": {"start": "node server.js", "open": "node launch.js", "test": "node --test test/*.test.js"}
+}
