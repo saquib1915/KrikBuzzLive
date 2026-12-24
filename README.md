@@ -12,7 +12,7 @@ $env:CRICKET_REFRESH_MS = "60000"
 npm start
 ```
 
-Use the **Real matches** selector to view provider fixtures and scorecards. Provider requests are cached on the server. Check your plan's request limits and coverage before reducing the refresh interval. The feed is polled and its latency depends on the provider. The provider documents possible delays of up to a minute. Current striker and bowler are shown only when explicitly supplied. Required rate assumes a standard T20 or ODI chase and is omitted for detected revised targets. Test matches do not have a fixed overs limit.
+Use the **Real matches** selector to view provider fixtures and scorecards. Provider requests are cached on the server. Its free plan allows 100 requests per day, so the 60-second default can exceed that quota quickly when scorecards are open. Choose `CRICKET_REFRESH_MS` to fit the provider plan. Cricket Data says scores can be several minutes behind real time and its live score guide says data can arrive within a minute. Current striker and bowler are shown only when the provider supplies them. Required rate assumes a standard T20 or ODI chase and is omitted for detected revised targets. Test matches do not have a fixed overs limit.
 
 The real feed is a read-only view. Predictions, chat, ball replay and AI questions still apply to the simulated `demo` match. A licensed delivery-level feed and stable delivery IDs are needed to extend those features to real matches without inventing missing balls.
 
@@ -52,7 +52,7 @@ npm start
 
 Set `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` to use an OpenAI-compatible chat-completions endpoint. The base URL should include the provider's API prefix, such as `https://your-provider.example/v1`. Keep the key in the server environment.
 
-Commentary is broadcast immediately from delivery facts. An asynchronous model call selects between two fact-only lines and can update the stored line. Provider errors leave the original line in place. Chat is checked locally and, when configured, by the model. A provider failure blocks the message. The model can classify unfamiliar questions into supported intents. Answers are assembled from SQLite aggregates or stored commentary. Without provider credentials, the app uses deterministic commentary, moderation rules and supported question patterns. This fallback has limited language coverage.
+Commentary is broadcast immediately from delivery facts. With an LLM configured, an asynchronous model generates a commentary sentence. Numeric claims and several unsupported delivery events are rejected, and provider errors leave the original fact-based line in place. Chat is checked locally and, when configured, by the model. A provider failure blocks the message. The model can classify unfamiliar questions into supported intents. Answers are assembled from SQLite aggregates or stored commentary. Without provider credentials, the app uses deterministic commentary, moderation rules and supported question patterns. This fallback has limited language coverage.
 
 ## API
 
@@ -73,7 +73,7 @@ Commentary is broadcast immediately from delivery facts. An asynchronous model c
 
 Signup and login return `{token,user}`. Send the token in the `Authorization: Bearer <token>` header for predictions, chat and simulation. The demo match ID is `demo`. Over indices start at zero and innings IDs increase across the continuous simulation. The snapshot's `predictInnings` and `predictOver` identify the next open over. Buckets are `0-5`, `6-10` and `11+`. An exact bucket earns 10 points, an adjacent bucket earns 3, and the remaining bucket earns 0. An unfinished over is settled if the innings ends. Unplayed overs earn zero points.
 
-Connect to `/ws?matchId=demo&since=<seq>` for messages with type `ball`, `snapshot`, `chat` and `commentary`. Ball messages carry the increasing sequence. On reconnect, send the last sequence received. Replay is written in order before subscription and a snapshot follows. A single Node event loop prevents a new delivery from interleaving with that handoff. The browser deduplicates by sequence and reconnects with backoff.
+Connect to `/ws?matchId=demo&since=<seq>` for messages with type `ball`, `snapshot`, `chat` and `commentary`. Ball messages carry the increasing sequence, current score and updated batting and bowling scorecard. On reconnect, send the last sequence received. Replay is written in order before subscription and a snapshot follows. A single Node event loop prevents a new delivery from interleaving with that handoff. The browser deduplicates by sequence, sends a heartbeat every 30 seconds and reconnects with backoff.
 
 ## Verification
 
@@ -87,6 +87,6 @@ The tests start an isolated server with a temporary database. They cover authent
 
 SQLite stores deliveries, users, sessions, predictions and chat. The simulator commits each delivery and its updated state in one transaction before broadcasting. Legal deliveries advance overs. Wides add extras without advancing the legal-ball count. The service worker caches the app shell and the browser retains the last score and batting scorecard for offline viewing after a successful visit.
 
-At 100,000 fans, outbound bandwidth, per-socket buffering and a single event loop become the first constraints. Synchronous SQLite work and repeated replay queries also limit throughput. The current implementation runs one simulator and one hub in one process. For multiple instances, move authoritative writes to a shared database, elect one simulator, publish committed events through Redis or a durable event stream, and fan out from independently scaled hubs. Keep sequence-based replay in durable storage and define a consistent replay-to-live handoff on each hub. Measure queue depth, delivery latency, reconnect load and slow clients before sizing capacity. Redis pub/sub and multi-instance deployment are not included.
+At 100,000 fans, outbound bandwidth, per-socket buffering and a single event loop become the first constraints. SQLite operations are synchronous. The current implementation runs one simulator and one hub in one process. For multiple instances, move authoritative writes to a shared database, elect one simulator, publish committed events through Redis or a durable event stream, and fan out from independently scaled hubs. Keep sequence-based replay in durable storage and define a consistent replay-to-live handoff on each hub. Measure queue depth, delivery latency, reconnect load and slow clients before sizing capacity. Redis pub/sub and multi-instance deployment are not included.
 
-For an internet deployment, run behind HTTPS and a WebSocket-capable reverse proxy, configure a persistent volume and backups, and add operational monitoring and request controls. The included server is intended for the local demo. No public deployment or provider account is provisioned.
+This app is deployed at `https://krikbuzzlive-twf7.onrender.com`. Its current demo match is simulated. A Cricket Data API key is required to show real matches. Render's free instance can sleep when idle, and local SQLite data requires a persistent disk to survive instance restarts.
